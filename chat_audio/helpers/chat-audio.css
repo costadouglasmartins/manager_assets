@@ -1,0 +1,6 @@
+.chat-audio-recorder { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; min-width: 0; }
+.chat-audio-recorder [hidden] { display: none !important; }
+.chat-audio-recorder [role="status"] { flex: 1 1 100%; font-size: .8rem; }
+.chat-audio-recorder.is-recording [role="status"] { color: var(--bs-danger); }
+.chat-audio-player { display: block; width: 260px; max-width: 100%; height: 40px; }
+.chat-audio-recorder .chat-audio-player { flex: 1 1 180px; width: 180px; }
