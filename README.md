@@ -32,3 +32,16 @@ A migração central está em
 O upload retorna um `audio_token`; os envios existentes de chat recebem esse
 campo opcional e retornam `audio_id` na mensagem persistida. Texto e áudios
 compartilham o histórico e as notificações. As chamadas WebRTC foram removidas.
+
+Para verificar os controles do player sem autenticação, abra
+`tests/chat_audio_player.html` no navegador e clique em **Executar testes**.
+O teste usa áudio sintético para conferir o tempo restante, a navegação pela
+barra, reprodução e pausa, velocidades de 1×, 1,5× e 2×, prévia e descarte,
+erros de mídia e leiaute estreito.
+A duração de gravações WebM também é verificada quando o navegador oferece
+suporte a esse formato.
+O mesmo teste confere a barra de ações nos chats de suporte, interno e no painel
+central, além dos estados de gravação, prévia, descarte e nova tentativa de envio.
+O microfone e o envio usam dados sintéticos, sem acessar dispositivos ou conversas.
+Também verifica a rolagem ao montar os players, receber e enviar áudio, abrir e
+fechar a prévia e reabrir a conversa, preservando a leitura de mensagens antigas.

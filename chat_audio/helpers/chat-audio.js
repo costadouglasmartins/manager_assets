@@ -2,8 +2,192 @@
   "use strict";
   const config = () => document.getElementById("chatAudioConfig");
   const maxBytes = 4 * 1024 * 1024;
+  const playbackRates = [1, 1.5, 2];
   let activeRecorder = null;
   const escape = (text) => String(text || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
+
+  const formatTime = (seconds) => {
+    const total = Math.max(0, Math.ceil(seconds));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+  };
+
+  function enhancePlayer(audio) {
+    if (audio.classList.contains("is-enhanced")) return;
+    const player = document.createElement("span");
+    player.className = "chat-audio-control";
+    player.setAttribute("role", "group");
+    player.setAttribute("aria-label", audio.getAttribute("aria-label") || "Mensagem de áudio");
+    player.innerHTML = `<button type="button" class="chat-audio-toggle" aria-label="Reproduzir áudio" title="Reproduzir áudio"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
+      <input class="chat-audio-progress" type="range" min="0" max="100" step="0.1" value="0" aria-label="Posição do áudio" disabled>
+      <span class="chat-audio-remaining" aria-label="Carregando tempo restante" title="Tempo restante">--:--</span>
+      <button type="button" class="chat-audio-speed" aria-label="Velocidade de reprodução: 1×. Alterar para 1,5×" title="Alterar velocidade de reprodução">1×</button>
+      <span class="chat-audio-error" role="status" hidden></span>`;
+    const toggle = player.querySelector("button");
+    const icon = toggle.querySelector("i");
+    const progress = player.querySelector("input");
+    const remaining = player.querySelector(".chat-audio-remaining");
+    const speed = player.querySelector(".chat-audio-speed");
+    const error = player.querySelector(".chat-audio-error");
+    let decodedDuration = 0;
+    let durationRequest = null;
+    let source = audio.getAttribute("src");
+
+    function update() {
+      const hasSource = Boolean(audio.getAttribute("src"));
+      const duration = hasSource && (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : decodedDuration);
+      const current = hasSource ? Math.max(0, audio.currentTime || 0) : 0;
+      const playing = !audio.paused && !audio.ended;
+      player.hidden = audio.hidden;
+      toggle.disabled = !hasSource;
+      speed.disabled = !hasSource;
+      const rateLabel = `${String(audio.playbackRate).replace(".", ",")}×`;
+      const nextRate = playbackRates[(playbackRates.indexOf(audio.playbackRate) + 1) % playbackRates.length];
+      speed.textContent = rateLabel;
+      speed.setAttribute("aria-label", `Velocidade de reprodução: ${rateLabel}. Alterar para ${String(nextRate).replace(".", ",")}×`);
+      const label = playing ? "Pausar áudio" : "Reproduzir áudio";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+      icon.className = playing ? "bi bi-pause-fill" : "bi bi-play-fill";
+      progress.disabled = !duration || Boolean(audio.error);
+      progress.value = duration ? Math.min(100, current / duration * 100) : 0;
+      progress.style.setProperty("--chat-audio-progress", `${progress.value}%`);
+      progress.setAttribute("aria-valuetext", duration ? `${formatTime(current)} de ${formatTime(duration)}` : "Duração indisponível");
+      remaining.textContent = duration ? `−${formatTime(Math.max(0, duration - current))}` : "--:--";
+      remaining.setAttribute("aria-label", duration ? `Tempo restante: ${formatTime(Math.max(0, duration - current))}` : "Tempo restante indisponível");
+    }
+
+    // Some MediaRecorder WebM/Ogg files have no duration in their metadata.
+    // Decode only those files, without seeking or interrupting playback.
+    async function resolveDuration() {
+      if ((Number.isFinite(audio.duration) && audio.duration > 0) || decodedDuration || durationRequest || !source) return;
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContext) return;
+      const controller = new AbortController();
+      durationRequest = controller;
+      let decoder;
+      try {
+        const response = await fetch(source, { credentials: "same-origin", signal: controller.signal });
+        if (!response.ok) return;
+        const data = await response.arrayBuffer();
+        if (controller.signal.aborted || !audio.isConnected || data.byteLength > maxBytes) return;
+        decoder = new AudioContext();
+        const decoded = await decoder.decodeAudioData(data);
+        if (!controller.signal.aborted && Number.isFinite(decoded.duration)) {
+          decodedDuration = decoded.duration;
+          update();
+        }
+      } catch {
+        // Playback remains available if duration cannot be determined.
+      } finally {
+        if (decoder) await decoder.close().catch(() => {});
+        if (durationRequest === controller) durationRequest = null;
+      }
+    }
+
+    toggle.addEventListener("click", async () => {
+      error.hidden = true;
+      if (!audio.paused) {
+        audio.pause();
+        return;
+      }
+      try {
+        if (audio.ended) audio.currentTime = 0;
+        await audio.play();
+      } catch (playError) {
+        if (playError.name === "AbortError") return;
+        if (!audio.isConnected || audio.hidden || !audio.getAttribute("src")) return;
+        error.textContent = "Não foi possível reproduzir o áudio. Tente novamente.";
+        error.hidden = false;
+        update();
+      }
+    });
+    progress.addEventListener("input", () => {
+      const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : decodedDuration;
+      if (duration) audio.currentTime = Number(progress.value) / 100 * duration;
+      update();
+    });
+    speed.addEventListener("click", () => {
+      audio.playbackRate = playbackRates[(playbackRates.indexOf(audio.playbackRate) + 1) % playbackRates.length];
+      update();
+    });
+    ["loadedmetadata", "durationchange"].forEach((event) => audio.addEventListener(event, () => { update(); resolveDuration(); }));
+    ["timeupdate", "play", "pause", "ended", "emptied", "ratechange"].forEach((event) => audio.addEventListener(event, update));
+    audio.addEventListener("error", () => {
+      if (!audio.getAttribute("src")) return;
+      error.textContent = "Não foi possível carregar o áudio. Tente novamente.";
+      error.hidden = false;
+      update();
+    });
+    new MutationObserver(() => {
+      const nextSource = audio.getAttribute("src");
+      if (source !== nextSource) {
+        durationRequest?.abort();
+        durationRequest = null;
+        decodedDuration = 0;
+        source = nextSource;
+        error.hidden = true;
+        if (!source) audio.load();
+      }
+      update();
+    }).observe(audio, { attributes: true, attributeFilter: ["hidden", "src"] });
+    audio.before(player);
+    player.append(audio);
+    audio.controls = false;
+    audio.classList.add("is-enhanced");
+    audio.preload = "metadata";
+    update();
+    if (audio.readyState >= 1) resolveDuration();
+  }
+
+  function enhancePlayers(root) {
+    if (root.matches?.("audio.chat-audio-player")) enhancePlayer(root);
+    root.querySelectorAll?.("audio.chat-audio-player").forEach(enhancePlayer);
+  }
+
+  function createMessageScroller(container, threshold = 60) {
+    let following = true;
+    const observed = new Set();
+    const scrollToBottom = () => {
+      following = true;
+      container.scrollTop = container.scrollHeight;
+    };
+    const onScroll = () => {
+      following = container.scrollHeight - container.scrollTop - container.clientHeight < threshold;
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    // The recorder changes the viewport height; media and error messages can
+    // also resize a bubble after rendering. Keep following only for readers
+    // who were at the end before that change.
+    const observer = new ResizeObserver(() => {
+      if (following && container.clientHeight > 0) scrollToBottom();
+    });
+    observer.observe(container);
+    return {
+      render(content, force = false) {
+        const shouldFollow = force || following;
+        const previousTop = container.scrollTop;
+        content();
+        // Mount players before measuring: the native audio and the styled
+        // controls have different heights.
+        enhancePlayers(container);
+        observed.forEach((child) => { if (!container.contains(child)) { observer.unobserve(child); observed.delete(child); } });
+        Array.from(container.children).forEach((child) => {
+          if (!observed.has(child)) { observer.observe(child); observed.add(child); }
+        });
+        if (shouldFollow) scrollToBottom();
+        else container.scrollTop = previousTop;
+      },
+      scrollToBottom,
+      destroy() { observer.disconnect(); container.removeEventListener("scroll", onScroll); },
+    };
+  }
+
+  enhancePlayers(document);
+  new MutationObserver((records) => {
+    records.forEach((record) => record.addedNodes.forEach((node) => {
+      if (node.isConnected) enhancePlayers(node);
+    }));
+  }).observe(document.documentElement, { childList: true, subtree: true });
 
   function body(message) {
     if (/^[0-9a-f]{32}$/.test(message.audio_id || "") && config()) {
@@ -45,27 +229,57 @@
   }
 
   function create({ form, context, send }) {
+    const record = document.createElement("button");
+    record.type = "button";
+    record.className = "btn btn-outline-primary btn-sm";
+    record.setAttribute("data-record", "");
+    record.setAttribute("aria-label", "Gravar mensagem de áudio");
+    record.innerHTML = '<i class="bi bi-mic" aria-hidden="true"></i><span>Gravar áudio</span>';
+    let actions = form.querySelector("[data-chat-composer-actions]");
+    if (!actions) {
+      actions = document.createElement("div");
+      actions.className = "chat-composer-actions";
+      const textSubmit = form.querySelector('[type="submit"]');
+      if (textSubmit) { textSubmit.before(actions); actions.append(textSubmit); }
+      else form.append(actions);
+    }
+    actions.prepend(record);
     const panel = document.createElement("div");
-    panel.className = "chat-audio-recorder mt-2";
-    panel.innerHTML = `<button type="button" class="btn btn-outline-primary btn-sm" data-record aria-label="Gravar mensagem de áudio"><i class="bi bi-mic" aria-hidden="true"></i> Gravar áudio</button>
-      <button type="button" class="btn btn-danger btn-sm" data-stop hidden>Parar gravação</button>
-      <audio class="chat-audio-player" data-preview controls preload="metadata" aria-label="Ouvir gravação antes de enviar" hidden></audio>
-      <button type="button" class="btn btn-outline-secondary btn-sm" data-discard hidden>Descartar</button>
-      <button type="button" class="btn btn-primary btn-sm" data-send hidden>Enviar áudio</button>
-      <span role="status" aria-live="polite" aria-atomic="true"></span>`;
-    form.append(panel);
-    const record = panel.querySelector("[data-record]");
+    panel.className = "chat-audio-recorder";
+    panel.setAttribute("role", "group");
+    panel.setAttribute("aria-label", "Gravação de áudio");
+    panel.innerHTML = `<div class="chat-audio-recorder-info">
+        <strong class="chat-audio-recorder-title">Mensagem de áudio</strong>
+        <span class="chat-audio-recorder-status" role="status" aria-live="polite" aria-atomic="true"></span>
+      </div>
+      <div class="chat-audio-recorder-body">
+        <div class="chat-audio-recorder-preview" hidden><audio class="chat-audio-player" data-preview controls preload="metadata" aria-label="Ouvir gravação antes de enviar" hidden></audio></div>
+        <div class="chat-audio-recorder-actions">
+          <button type="button" class="btn btn-danger btn-sm" data-stop hidden>Parar gravação</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-discard hidden>Descartar</button>
+          <button type="button" class="btn btn-primary btn-sm" data-send hidden>Enviar áudio</button>
+        </div>
+      </div>`;
+    const footer = form.querySelector("[data-chat-composer-footer]");
+    if (footer) footer.before(panel);
+    else actions.before(panel);
     const stop = panel.querySelector("[data-stop]");
     const discard = panel.querySelector("[data-discard]");
     const submit = panel.querySelector("[data-send]");
     const preview = panel.querySelector("audio");
-    const status = panel.querySelector("[role=status]");
+    const status = panel.querySelector(".chat-audio-recorder-status");
+    const title = panel.querySelector(".chat-audio-recorder-title");
+    const previewRegion = panel.querySelector(".chat-audio-recorder-preview");
     const supported = Boolean(window.isSecureContext && window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
     let recorder, stream, blob, objectUrl, timer, captured, audioToken;
     let phase = "idle";
     let generation = 0;
     let elapsed = 0;
 
+    function setStatus(message) {
+      status.textContent = message;
+      panel.hidden = phase === "idle" && !message;
+    }
     const release = () => {
       clearInterval(timer);
       stream?.getTracks().forEach((track) => track.stop());
@@ -85,7 +299,7 @@
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       objectUrl = null;
       phase = "idle";
-      status.textContent = "";
+      setStatus("");
       update();
     }
     function update() {
@@ -98,9 +312,12 @@
       record.hidden = phase !== "idle";
       record.disabled = !supported || !current.writable || !current.connected;
       record.title = supported ? "Gravar mensagem de áudio" : "Use HTTPS e um navegador com suporte à gravação de áudio.";
-      if (!supported) status.textContent = "Para gravar áudio, abra o sistema por HTTPS e use um navegador compatível.";
+      if (!supported) setStatus("Para gravar áudio, abra o sistema por HTTPS e use um navegador compatível.");
+      panel.hidden = phase === "idle" && !status.textContent;
+      title.textContent = ({ idle: "Mensagem de áudio", requesting: "Acesso ao microfone", recording: "Gravando áudio", preview: "Prévia do áudio", sending: "Enviando áudio" })[phase];
       stop.hidden = phase !== "recording";
       preview.hidden = !blob;
+      previewRegion.hidden = !blob;
       discard.hidden = !["requesting", "recording", "preview"].includes(phase);
       submit.hidden = !blob;
       submit.disabled = phase !== "preview" || !current.connected || !current.writable;
@@ -113,7 +330,7 @@
       activeRecorder = reset;
       captured = { ...context() };
       phase = "requesting";
-      status.textContent = "Aguardando o microfone...";
+      setStatus("Aguardando o microfone...");
       update();
       const attempt = generation;
       try {
@@ -140,19 +357,19 @@
           blob = new Blob(chunks, { type: recorder.mimeType });
           if (!blob.size || blob.size > maxBytes) {
             reset();
-            status.textContent = "A gravação está vazia ou ultrapassou 4 MB. Grave novamente.";
+            setStatus("A gravação está vazia ou ultrapassou 4 MB. Grave novamente.");
             return;
           }
           objectUrl = URL.createObjectURL(blob);
           preview.src = objectUrl;
           phase = "preview";
-          status.textContent = "Ouça a gravação e envie quando estiver pronta.";
+          setStatus("Ouça a gravação e envie quando estiver pronta.");
           update();
           submit.focus();
         });
         recorder.addEventListener("error", () => {
           reset();
-          status.textContent = "A gravação foi interrompida. Tente novamente.";
+          setStatus("A gravação foi interrompida. Tente novamente.");
         });
         recorder.start(1000);
         phase = "recording";
@@ -160,7 +377,7 @@
         const startedAt = Date.now();
         const tick = () => {
           elapsed = Math.floor((Date.now() - startedAt) / 1000);
-          status.textContent = `Gravando ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · limite de 3 minutos`;
+          setStatus(`${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · limite de 3 minutos`);
           if ((elapsed >= 180 || !form.getClientRects().length) && recorder.state === "recording") recorder.stop();
         };
         tick();
@@ -170,8 +387,8 @@
       } catch (error) {
         if (generation !== attempt) return;
         reset();
-        status.textContent = error.name === "NotAllowedError" ? "Permita o acesso ao microfone para gravar áudio."
-          : error.name === "NotFoundError" ? "Nenhum microfone foi encontrado." : (error.message || "Não foi possível iniciar a gravação.");
+        setStatus(error.name === "NotAllowedError" ? "Permita o acesso ao microfone para gravar áudio."
+          : error.name === "NotFoundError" ? "Nenhum microfone foi encontrado." : (error.message || "Não foi possível iniciar a gravação."));
       }
     });
     stop.addEventListener("click", () => { if (recorder?.state === "recording") recorder.stop(); });
@@ -182,7 +399,7 @@
       if (current.key !== captured.key || !current.writable || !current.connected) { update(); return; }
       phase = "sending";
       preview.pause();
-      status.textContent = "Enviando áudio...";
+      setStatus("Aguarde a confirmação do envio.");
       update();
       try {
         if (!audioToken) {
@@ -200,10 +417,10 @@
         if (latest.key !== captured.key || !latest.writable) throw new Error("A conversa mudou. Grave o áudio na conversa desejada.");
         await send(audioToken, captured.chatId);
         reset();
-        status.textContent = "Áudio enviado.";
+        setStatus("Áudio enviado.");
       } catch (error) {
         phase = "preview";
-        status.textContent = `${error.message || "Falha ao enviar."} Sua gravação continua disponível para tentar novamente.`;
+        setStatus(`${error.message || "Falha ao enviar."} Sua gravação continua disponível para tentar novamente.`);
         update();
       }
     });
@@ -220,5 +437,5 @@
       document.querySelectorAll(".chat-audio-player").forEach((audio) => { if (audio !== event.target) audio.pause(); });
     }
   }, true);
-  window.ManagerChatAudio = { create, body, socketSend };
+  window.ManagerChatAudio = { create, body, socketSend, createMessageScroller };
 })();

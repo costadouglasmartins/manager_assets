@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="pt-BR" data-bs-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regressão do player de áudio</title>
+<link rel="stylesheet" href="../bootstrap/css/bootstrap.min.css">
+<link rel="stylesheet" href="../bootstrap/images/bootstrap-icons.min.css">
+<link rel="stylesheet" href="../../manager/public/assets/css/support_chats/widget.css">
+<link rel="stylesheet" href="../../manager_main/public/assets/css/support_chats/attend.css">
+<link rel="stylesheet" href="../chat_audio/helpers/chat-audio.css">
+<body style="padding: 24px">
+<h1 class="h5">Player compartilhado dos chats</h1>
+<button type="button" id="run" class="btn btn-primary mb-3">Executar testes</button>
+<div id="history"><audio class="chat-audio-player" controls aria-label="Mensagem de áudio"></audio></div>
+<div class="chat-audio-recorder" id="preview"></div>
+<pre id="results" role="status">Aguardando execução.</pre>
+<script src="../chat_audio/helpers/chat-audio.js"></script>
+<script>
+document.getElementById("run").addEventListener("click", async () => {
+  document.getElementById("run").disabled = true;
+  const results = document.getElementById("results");
+  const passed = [];
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const waitFor = async (condition) => {
+    const deadline = Date.now() + 6000;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error("Tempo esgotado ao aguardar o player.");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const check = async (name, test) => { await test(); passed.push(name); results.textContent = passed.join("\n"); };
+  const source = (seconds) => {
+    const samples = 8000 * seconds;
+    const bytes = new ArrayBuffer(44 + samples * 2);
+    const view = new DataView(bytes);
+    const text = (offset, value) => [...value].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+    text(0, "RIFF"); view.setUint32(4, 36 + samples * 2, true); text(8, "WAVE"); text(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true); view.setUint32(28, 16000, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, samples * 2, true);
+    return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+  };
+  const audio = document.querySelector("audio");
+  const wav = source(4);
+  audio.src = wav;
+  try {
+    await check("Histórico: duração e controles acessíveis", async () => {
+      await waitFor(() => audio.parentElement.querySelector(".chat-audio-remaining")?.textContent === "−0:04");
+      assert(!audio.controls, "Os controles nativos devem ser substituídos.");
+      assert(audio.parentElement.querySelector("button").getAttribute("aria-label") === "Reproduzir áudio", "Rótulo do botão ausente.");
+    });
+    const player = audio.parentElement;
+    const button = player.querySelector("button");
+    const progress = player.querySelector("input");
+    await check("Barra: avanço e tempo restante", async () => {
+      progress.value = 50; progress.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => Math.abs(audio.currentTime - 2) < .1);
+      assert(player.querySelector(".chat-audio-remaining").textContent === "−0:02", "Tempo restante incorreto.");
+      assert(progress.getAttribute("aria-valuetext") === "0:02 de 0:04", "Posição acessível incorreta.");
+    });
+    await check("Reprodução, pausa e atualização da barra", async () => {
+      button.click(); await waitFor(() => !audio.paused && audio.currentTime > 2.1);
+      button.click(); await waitFor(() => audio.paused && Number(progress.value) > 50 && button.getAttribute("aria-label") === "Reproduzir áudio");
+      assert(Number(progress.value) > 50, "Barra não acompanhou a reprodução.");
+      assert(button.getAttribute("aria-label") === "Reproduzir áudio", "Botão não voltou ao estado de pausa.");
+    });
+    await check("Velocidade: 1×, 1,5× e 2× sem interromper ou reposicionar o áudio", async () => {
+      const speed = player.querySelector(".chat-audio-speed");
+      const position = audio.currentTime;
+      assert(speed.textContent === "1×", "Velocidade inicial incorreta.");
+      speed.focus(); assert(document.activeElement === speed, "Controle de velocidade não recebeu foco.");
+      speed.click();
+      assert(audio.playbackRate === 1.5 && speed.textContent === "1,5×", "Velocidade 1,5× não aplicada.");
+      assert(audio.paused && audio.currentTime === position, "Trocar a velocidade alterou o estado de pausa ou a posição.");
+      assert(speed.getAttribute("aria-label").includes("Alterar para 2×"), "Próxima velocidade não anunciada.");
+      button.click(); await waitFor(() => !audio.paused && audio.currentTime > position + .1);
+      const playingPosition = audio.currentTime;
+      speed.click();
+      assert(audio.playbackRate === 2 && speed.textContent === "2×" && !audio.paused, "Troca de velocidade interrompeu a reprodução.");
+      assert(audio.currentTime >= playingPosition && audio.currentTime < playingPosition + .2, "Troca de velocidade reposicionou o áudio.");
+      speed.click(); assert(audio.playbackRate === 1 && speed.textContent === "1×", "Ciclo não retornou à velocidade normal.");
+      audio.pause(); await waitFor(() => button.getAttribute("aria-label") === "Reproduzir áudio");
+    });
+    const preview = document.createElement("audio");
+    preview.className = "chat-audio-player"; preview.hidden = true;
+    document.getElementById("preview").append(preview);
+    await check("Prévia inserida dinamicamente e descarte", async () => {
+      await waitFor(() => preview.parentElement.classList.contains("chat-audio-control"));
+      assert(preview.parentElement.hidden, "Prévia vazia deve ficar oculta.");
+      assert(preview.parentElement.querySelector(".chat-audio-speed").disabled, "Velocidade habilitada sem gravação.");
+      preview.src = wav; preview.hidden = false;
+      await waitFor(() => !preview.parentElement.hidden && !preview.parentElement.querySelector("input").disabled);
+      assert(preview.parentElement.querySelector(".chat-audio-remaining").textContent === "−0:04", "Duração da prévia incorreta.");
+      const speed = preview.parentElement.querySelector(".chat-audio-speed");
+      speed.click(); assert(preview.playbackRate === 1.5 && audio.playbackRate === 1, "Velocidade da prévia não é independente.");
+    });
+    await check("Somente um áudio por vez", async () => {
+      button.click(); await waitFor(() => !audio.paused && button.getAttribute("aria-label") === "Pausar áudio");
+      preview.parentElement.querySelector("button").click();
+      await waitFor(() => !preview.paused && audio.paused);
+      preview.pause(); preview.removeAttribute("src"); preview.hidden = true;
+      await waitFor(() => preview.parentElement.hidden && preview.parentElement.querySelector("input").disabled);
+      assert(preview.parentElement.querySelector(".chat-audio-remaining").textContent === "--:--", "Descarte deixou uma duração antiga.");
+    });
+    await check("Fim da reprodução e reinício", async () => {
+      audio.currentTime = 3.9; button.click(); await waitFor(() => audio.ended);
+      assert(player.querySelector(".chat-audio-remaining").textContent === "−0:00", "Tempo no fim incorreto.");
+      button.click(); await waitFor(() => !audio.paused && audio.currentTime < 1); audio.pause();
+    });
+    await check("Cantos arredondados, tema escuro e largura estreita", async () => {
+      document.documentElement.dataset.bsTheme = "dark";
+      document.getElementById("history").style.width = "200px";
+      assert(player.getBoundingClientRect().width <= 200, "Player ultrapassou o contêiner.");
+      assert(parseFloat(getComputedStyle(player).borderRadius) >= 20, "Cantos não arredondados.");
+      assert(getComputedStyle(player).backgroundColor !== "rgb(255, 255, 255)", "Tema escuro não aplicado.");
+      const speed = player.querySelector(".chat-audio-speed");
+      assert(speed.getBoundingClientRect().right <= player.getBoundingClientRect().right, "Controle de velocidade ultrapassou o player.");
+      assert(progress.getBoundingClientRect().width >= 24, "Barra de progresso ficou estreita demais.");
+      button.focus(); assert(document.activeElement === button, "Botão não recebeu foco.");
+    });
+    await check("Erro de mídia e recuperação", async () => {
+      preview.src = URL.createObjectURL(new Blob(["inválido"], { type: "audio/wav" })); preview.hidden = false;
+      await waitFor(() => preview.error && !preview.parentElement.querySelector(".chat-audio-error").hidden);
+      assert(preview.parentElement.querySelector("input").disabled, "Barra habilitada após erro de mídia.");
+      preview.src = wav;
+      await waitFor(() => !preview.error && !preview.parentElement.querySelector("input").disabled);
+      assert(preview.parentElement.querySelector(".chat-audio-error").hidden, "Erro não foi limpo ao trocar a fonte.");
+    });
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+      await check("Gravação WebM sem duração nos metadados", async () => {
+        const context = new AudioContext();
+        const output = context.createMediaStreamDestination();
+        const oscillator = context.createOscillator(); oscillator.connect(output); oscillator.start();
+        await context.resume();
+        const recorder = new MediaRecorder(output.stream, { mimeType: "audio/webm;codecs=opus" });
+        const chunks = [];
+        recorder.ondataavailable = (event) => chunks.push(event.data);
+        const stopped = new Promise((resolve) => recorder.onstop = resolve);
+        recorder.start(); await new Promise((resolve) => setTimeout(resolve, 700)); recorder.stop(); await stopped;
+        oscillator.stop(); output.stream.getTracks().forEach((track) => track.stop()); await context.close();
+        const recordedSource = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
+        preview.src = recordedSource;
+        await waitFor(() => preview.currentSrc === recordedSource && preview.readyState >= 1 && !preview.parentElement.querySelector("input").disabled);
+        assert(!preview.parentElement.querySelector("input").disabled, "Barra da gravação WebM indisponível.");
+      });
+    }
+    assert(document.querySelectorAll(".chat-audio-control").length === 2, "O player foi inicializado mais de uma vez.");
+    assert(audio.parentElement.querySelector(".chat-audio-error").hidden, "Uma pausa normal foi exibida como erro.");
+    await check("Composição: gravar e enviar juntos nos três chats", async () => {
+      const fixtures = document.createElement("div");
+      fixtures.style.cssText = "display:flex;flex-wrap:wrap;gap:16px;margin-top:16px";
+      document.body.append(fixtures);
+      window.recorderFixtures = [];
+      for (const kind of ["support", "internal", "admin"]) {
+        const wrapper = document.createElement("div");
+        wrapper.className = kind === "admin" ? "" : "support-widget";
+        wrapper.style.cssText = "position:static;display:block;width:320px;max-width:100%";
+        wrapper.innerHTML = `<strong>${kind}</strong><form class="${kind === "admin" ? "support-admin-composer" : "support-widget-composer"}">
+          <textarea class="form-control" aria-label="Mensagem de teste" placeholder="Escreva uma mensagem"></textarea>
+          <div class="${kind === "admin" ? "support-admin-composer-actions" : "support-widget-footer"}" data-chat-composer-footer>
+            <span class="support-widget-connection">Conectado</span>
+            <div class="chat-composer-actions" data-chat-composer-actions><button type="submit" class="btn btn-primary btn-sm">Enviar</button></div>
+          </div></form>`;
+        fixtures.append(wrapper);
+        const form = wrapper.querySelector("form");
+        form.addEventListener("submit", (event) => { event.preventDefault(); throw new Error("Controle de áudio enviou o formulário de texto."); });
+        const state = { channel: kind === "internal" ? "internal" : "support", chatId: 1, key: "1", writable: true, connected: true };
+        const fixture = { form, state, send: async () => {} };
+        fixture.handle = ManagerChatAudio.create({ form, context: () => ({ ...state }), send: (...args) => fixture.send(...args) });
+        fixture.record = form.querySelector("[data-record]");
+        fixture.panel = form.querySelector(".chat-audio-recorder");
+        fixture.preview = form.querySelector("[data-preview]");
+        fixture.stop = form.querySelector("[data-stop]");
+        fixture.discard = form.querySelector("[data-discard]");
+        fixture.submit = form.querySelector("[data-send]");
+        fixture.status = form.querySelector(".chat-audio-recorder-status");
+        window.recorderFixtures.push(fixture);
+        const textSend = form.querySelector('[type="submit"]');
+        assert(fixture.record.nextElementSibling === textSend, "Gravar áudio não está ao lado de Enviar.");
+        assert(fixture.record.type === "button", "Gravar áudio não pode enviar texto.");
+        assert(Math.abs(fixture.record.getBoundingClientRect().top - textSend.getBoundingClientRect().top) < 1, "Botões não estão na mesma linha.");
+        assert(fixture.panel.hidden, "Bloco de áudio vazio deve ficar oculto.");
+        assert(fixture.panel.nextElementSibling.hasAttribute("data-chat-composer-footer"), "Prévia não está acima da barra de ações.");
+        assert(form.scrollWidth <= form.clientWidth, "Compositor ultrapassou a largura disponível.");
+      }
+    });
+    const fixture = window.recorderFixtures[1];
+    await check("Composição: permissões e conexão preservadas", async () => {
+      fixture.state.writable = false; fixture.handle.update();
+      assert(fixture.record.disabled, "Gravação habilitada em conversa somente leitura.");
+      fixture.state.writable = true; fixture.state.connected = false; fixture.handle.update();
+      assert(fixture.record.disabled, "Gravação habilitada sem conexão.");
+      fixture.state.connected = true; fixture.handle.update();
+      assert(!fixture.record.disabled, "Gravação não voltou a ser habilitada.");
+    });
+    const getUserMedia = navigator.mediaDevices.getUserMedia;
+    const fetchMedia = window.fetch;
+    const synthetic = new AudioContext();
+    const oscillator = synthetic.createOscillator(); oscillator.start();
+    const makeStream = () => { const destination = synthetic.createMediaStreamDestination(); oscillator.connect(destination); return destination.stream; };
+    try {
+      await synthetic.resume();
+      await check("Composição: erro do microfone visível", async () => {
+        navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Negado", "NotAllowedError"); };
+        fixture.record.click();
+        await waitFor(() => fixture.status.textContent.includes("Permita o acesso"));
+        assert(!fixture.panel.hidden && !fixture.record.hidden, "Falha do microfone ficou oculta.");
+      });
+      let stream;
+      await check("Composição: solicitação, gravação e prévia organizadas", async () => {
+        let grant;
+        navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+        fixture.record.click();
+        assert(fixture.form.querySelector(".chat-audio-recorder-title").textContent === "Acesso ao microfone", "Solicitação do microfone sem identificação.");
+        assert(!fixture.discard.hidden && fixture.record.hidden, "Ações incorretas ao solicitar microfone.");
+        stream = makeStream(); grant(stream);
+        await waitFor(() => fixture.panel.classList.contains("is-recording"));
+        assert(!fixture.stop.hidden && fixture.status.textContent.includes("limite de 3 minutos"), "Tempo e ação de parar não estão visíveis.");
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        fixture.stop.click(); await waitFor(() => !fixture.preview.hidden);
+        assert(fixture.form.querySelector(".chat-audio-recorder-title").textContent === "Prévia do áudio", "Prévia sem identificação.");
+        assert(fixture.stop.hidden && !fixture.discard.hidden && !fixture.submit.hidden, "Ações da prévia incorretas.");
+        assert(stream.getTracks().every((track) => track.readyState === "ended"), "Microfone não foi liberado ao parar.");
+      });
+      await check("Composição: descartar retorna ao botão de gravação", async () => {
+        fixture.discard.click();
+        assert(fixture.panel.hidden && !fixture.record.hidden && fixture.preview.hidden, "Descarte deixou controles visíveis.");
+        assert(!fixture.preview.getAttribute("src") && document.activeElement === fixture.record, "Descarte não limpou a prévia ou restaurou o foco.");
+      });
+      navigator.mediaDevices.getUserMedia = async () => makeStream();
+      const recordAgain = async () => {
+        fixture.record.click(); await waitFor(() => fixture.panel.classList.contains("is-recording"));
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        fixture.stop.click(); await waitFor(() => !fixture.preview.hidden);
+      };
+      await check("Composição: envio, falha e nova tentativa", async () => {
+        await recordAgain();
+        const config = document.createElement("div"); config.id = "chatAudioConfig";
+        config.dataset.url = "fixture-upload"; config.dataset.tenantId = "1"; config.dataset.csrf = "test";
+        document.body.append(config);
+        let uploads = 0;
+        window.fetch = async (input, options) => {
+          if (input !== "fixture-upload") return fetchMedia(input, options);
+          uploads++; return new Response(JSON.stringify({ audio_token: "fixture-token" }), { headers: { "Content-Type": "application/json" } });
+        };
+        let rejectSend;
+        fixture.send = () => new Promise((resolve, reject) => { rejectSend = reject; });
+        fixture.submit.click(); await waitFor(() => rejectSend);
+        assert(fixture.submit.disabled && fixture.form.querySelector(".chat-audio-recorder-title").textContent === "Enviando áudio", "Estado de envio não identificado.");
+        rejectSend(new Error("Falha simulada"));
+        await waitFor(() => fixture.status.textContent.includes("Falha simulada"));
+        assert(!fixture.panel.hidden && !fixture.preview.hidden && !fixture.submit.disabled, "Falha removeu a gravação ou impediu nova tentativa.");
+        fixture.send = async (token, chatId) => { assert(token === "fixture-token" && chatId === 1, "Envio perdeu o contexto da conversa."); };
+        fixture.submit.click(); await waitFor(() => fixture.status.textContent === "Áudio enviado.");
+        assert(uploads === 1 && !fixture.record.hidden && fixture.preview.hidden, "Nova tentativa repetiu upload ou não limpou a prévia.");
+        config.remove();
+      });
+      await check("Composição: troca de conversa limpa a prévia", async () => {
+        await recordAgain();
+        fixture.state.key = "2"; fixture.state.chatId = 2; fixture.handle.update();
+        assert(fixture.panel.hidden && fixture.preview.hidden && !fixture.preview.getAttribute("src"), "Gravação permaneceu na conversa errada.");
+      });
+    } finally {
+      navigator.mediaDevices.getUserMedia = getUserMedia;
+      window.fetch = fetchMedia;
+      oscillator.stop(); await synthetic.close();
+    }
+    const scrollFixture = document.createElement("div");
+    scrollFixture.style.cssText = "display:flex;flex-direction:column;height:360px;width:320px;max-width:100%;border:1px solid;margin-top:16px";
+    scrollFixture.innerHTML = '<div style="flex:1;min-height:0;overflow:auto"></div><div style="flex:none;height:60px">Área de gravação</div>';
+    document.body.append(scrollFixture);
+    const messageList = scrollFixture.firstElementChild;
+    const composer = scrollFixture.lastElementChild;
+    const scroller = ManagerChatAudio.createMessageScroller(messageList);
+    const gap = () => messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight;
+    const settle = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const thread = (count) => Array.from({ length: count }, (_, index) => `<div>Mensagem ${index + 1}<audio class="chat-audio-player" controls src="${wav}"></audio></div>`).join("");
+    try {
+      await check("Rolagem: acompanha o áudio após montar todos os players", async () => {
+        scroller.render(() => { messageList.innerHTML = thread(12); }, true);
+        await settle();
+        assert(gap() <= 1 && messageList.querySelectorAll(".is-enhanced").length === 12, `Último áudio ficou fora da tela (${gap()}px).`);
+        scroller.render(() => { messageList.innerHTML = thread(13); });
+        await settle(); assert(gap() <= 1, "Áudio recebido não acompanhou a última mensagem.");
+      });
+      await check("Rolagem: acompanha a abertura e o fechamento da prévia", async () => {
+        composer.style.height = "180px"; await settle();
+        assert(gap() <= 1, "Abrir a prévia afastou a última mensagem.");
+        composer.style.height = "60px"; await settle();
+        assert(gap() <= 1, "Fechar a prévia afastou a última mensagem.");
+        messageList.lastElementChild.style.paddingBottom = "90px"; await settle();
+        assert(gap() <= 1, "Carregamento tardio do áudio afastou a última mensagem.");
+      });
+      await check("Rolagem: preserva a leitura de mensagens antigas", async () => {
+        messageList.scrollTop = 30; messageList.dispatchEvent(new Event("scroll"));
+        scroller.render(() => { messageList.innerHTML = thread(14); });
+        await settle();
+        assert(Math.abs(messageList.scrollTop - 30) <= 1 && gap() > 60, "Áudio recebido interrompeu a leitura do histórico.");
+        composer.style.height = "180px"; await settle();
+        assert(Math.abs(messageList.scrollTop - 30) <= 1, "Redimensionamento interrompeu a leitura do histórico.");
+      });
+      await check("Rolagem: envio próprio leva ao fim mesmo lendo o histórico", async () => {
+        scroller.render(() => { messageList.innerHTML = thread(15); }, true);
+        await settle(); assert(gap() <= 1, "Envio próprio não levou ao áudio mais recente.");
+      });
+      await check("Rolagem: conversa oculta abre na última mensagem", async () => {
+        scrollFixture.hidden = true; scrollFixture.style.display = "none";
+        scroller.render(() => { messageList.innerHTML = thread(16); }, true);
+        await settle(); scrollFixture.hidden = false; scrollFixture.style.display = "flex";
+        await settle(); assert(gap() <= 1, "Conversa reaberta não mostrou o último áudio.");
+      });
+    } finally { scroller.destroy(); }
+    results.dataset.status = "passed";
+    results.textContent = `OK: ${passed.length} verificações\n${passed.join("\n")}`;
+  } catch (error) {
+    results.dataset.status = "failed";
+    results.textContent = `FALHA: ${error.message}\nConcluídas: ${passed.join(", ")}`;
+    results.textContent += `\nEstado: ${JSON.stringify([...document.querySelectorAll("audio")].map((item) => ({ paused: item.paused, current: item.currentTime, duration: item.duration, hidden: item.hidden, source: item.getAttribute("src"), error: item.error?.message, playerHidden: item.parentElement.hidden, progressDisabled: item.parentElement.querySelector("input")?.disabled, message: item.parentElement.querySelector(".chat-audio-error")?.textContent })))}`;
+    console.error(error);
+  }
+});
+</script>
