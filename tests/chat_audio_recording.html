@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Teste do aviso de gravação</title>
+<h1>Aviso de gravação de áudio</h1>
+<button id="run">Executar testes</button>
+<pre id="results" role="status">Aguardando execução.</pre>
+<div id="receiver" role="status"></div>
+<form id="composer"><button type="submit">Enviar</button></form>
+<script>
+let rejectMicrophone = false;
+let pendingMicrophone = null;
+const tracks = [{ stop() {} }];
+Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+  getUserMedia: async () => {
+    if (rejectMicrophone) throw new DOMException("Permissão negada", "NotAllowedError");
+    if (pendingMicrophone) return pendingMicrophone;
+    return { getTracks: () => tracks };
+  }
+}});
+window.MediaRecorder = class extends EventTarget {
+  static isTypeSupported() { return true; }
+  constructor() { super(); this.state = "inactive"; this.mimeType = "audio/webm"; }
+  start() { this.state = "recording"; }
+  stop() {
+    if (this.state === "inactive") return;
+    this.state = "inactive";
+    const data = new Event("dataavailable");
+    data.data = new Blob(["fake-audio"], { type: this.mimeType });
+    this.dispatchEvent(data);
+    queueMicrotask(() => this.dispatchEvent(new Event("stop")));
+  }
+};
+</script>
+<script src="../chat_audio/helpers/chat-audio.js?v=6"></script>
+<script>
+document.getElementById("run").onclick = async () => {
+  const output = document.getElementById("results");
+  const passed = [];
+  const check = (condition, description) => {
+    if (!condition) throw new Error(description);
+    passed.push("OK: " + description); output.textContent = passed.join("\n");
+  };
+  const wait = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+  let chat = { channel: "internal", chatId: 10, key: "10", writable: true, connected: true };
+  const events = [];
+  const form = document.getElementById("composer");
+  const receiver = document.getElementById("receiver");
+  const show = ManagerChatAudio.createActivityIndicator(receiver);
+  const recorder = ManagerChatAudio.create({ form, context: () => chat, send: async () => {},
+    onRecordingChange: (active, captured) => {
+      events.push({ active, chatId: captured.chatId });
+      show(active ? [{ user_name: "Ana", is_recording: true }] : []);
+    }
+  });
+  const click = (selector) => form.querySelector(selector).click();
+  try {
+    click("[data-record]"); await wait();
+    check(receiver.textContent === "Ana está gravando áudio...", "destinatário vê gravando áudio ao iniciar");
+    await wait(1700);
+    check(events.filter((event) => event.active).length >= 2, "aviso é renovado durante gravação");
+    click("[data-stop]"); await wait();
+    check(receiver.textContent === "", "aviso some ao parar e ouvir prévia");
+    click("[data-discard]");
+    click("[data-record]"); await wait(); click("[data-discard]"); await wait();
+    check(events.at(-1).active === false && !receiver.textContent, "descarte limpa aviso");
+    click("[data-record]"); await wait();
+    chat = { ...chat, chatId: 11, key: "11" }; recorder.update(); await wait();
+    check(events.at(-1).chatId === 10 && events.at(-1).active === false, "troca limpa a conversa original");
+    rejectMicrophone = true; const before = events.length;
+    click("[data-record]"); await wait();
+    check(events.length === before, "permissão negada não anuncia gravação");
+    rejectMicrophone = false;
+    let grant;
+    pendingMicrophone = new Promise((resolve) => { grant = resolve; });
+    click("[data-record]"); await wait(); click("[data-discard]");
+    grant({ getTracks: () => tracks }); await wait(); pendingMicrophone = null;
+    check(events.length === before, "cancelar antes da permissão não anuncia gravação");
+    check(ManagerChatAudio.activityText([{ name: "Ana" }]) === "Ana está digitando...", "digitando continua compatível");
+    check(ManagerChatAudio.activityText([{ name: "Ana" }, { name: "Bia", is_recording: true }]).includes("Bia está gravando áudio"), "atividades simultâneas exibidas separadamente");
+    show([{ name: "Ana", is_recording: true }]); await wait(5100);
+    check(!receiver.textContent, "aviso expira se o remetente desconectar");
+    output.textContent += "\nTODOS OS TESTES PASSARAM";
+  } catch (error) { output.textContent += "\nFALHA: " + error.message; }
+};
+</script>

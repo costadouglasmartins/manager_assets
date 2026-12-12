@@ -228,7 +228,25 @@
     });
   }
 
-  function create({ form, context, send }) {
+  function activityText(users) {
+    return [false, true].map((recording) => {
+      const names = users.filter((user) => Boolean(user.is_recording) === recording)
+        .map((user) => user.user_name || user.name || user.username || "Usuário");
+      if (!names.length) return "";
+      return `${names.join(", ")} ${names.length === 1 ? "está" : "estão"} ${recording ? "gravando áudio" : "digitando"}...`;
+    }).filter(Boolean).join(" · ");
+  }
+
+  function createActivityIndicator(element) {
+    let timer;
+    return (users) => {
+      clearTimeout(timer);
+      element.textContent = activityText(users);
+      if (users.length) timer = setTimeout(() => { element.textContent = ""; }, 5000);
+    };
+  }
+
+  function create({ form, context, send, onRecordingChange = () => {} }) {
     const record = document.createElement("button");
     record.type = "button";
     record.className = "btn btn-outline-primary btn-sm";
@@ -275,6 +293,15 @@
     let phase = "idle";
     let generation = 0;
     let elapsed = 0;
+    let recordingAnnounced = false;
+    let lastRecordingSentAt = 0;
+
+    function announceRecording(isRecording) {
+      if (!isRecording && !recordingAnnounced) return;
+      recordingAnnounced = isRecording;
+      lastRecordingSentAt = Date.now();
+      onRecordingChange(isRecording, captured);
+    }
 
     function setStatus(message) {
       status.textContent = message;
@@ -282,6 +309,7 @@
     }
     const release = () => {
       clearInterval(timer);
+      announceRecording(false);
       stream?.getTracks().forEach((track) => track.stop());
       stream = null;
       if (activeRecorder === reset) activeRecorder = null;
@@ -373,12 +401,14 @@
         });
         recorder.start(1000);
         phase = "recording";
+        announceRecording(true);
         elapsed = 0;
         const startedAt = Date.now();
         const tick = () => {
           elapsed = Math.floor((Date.now() - startedAt) / 1000);
           setStatus(`${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")} · limite de 3 minutos`);
           if ((elapsed >= 180 || !form.getClientRects().length) && recorder.state === "recording") recorder.stop();
+          if (recorder.state === "recording" && Date.now() - lastRecordingSentAt >= 1500) announceRecording(true);
         };
         tick();
         timer = setInterval(tick, 250);
@@ -437,5 +467,5 @@
       document.querySelectorAll(".chat-audio-player").forEach((audio) => { if (audio !== event.target) audio.pause(); });
     }
   }, true);
-  window.ManagerChatAudio = { create, body, socketSend, createMessageScroller };
+  window.ManagerChatAudio = { create, body, socketSend, createMessageScroller, activityText, createActivityIndicator };
 })();
