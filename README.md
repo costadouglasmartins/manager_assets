@@ -2,6 +2,8 @@
 
 Este diretório centraliza as dependências compartilhadas por `manager` e `manager_main`.
 
+Crie arquivos ou bibliotecas em `manager_assets/` somente quando forem utilizados pelos dois sistemas, `manager` e `manager_main`. Confirme os pontos de uso em ambas as aplicações; a possibilidade de reutilização futura não é suficiente. Código utilizado exclusivamente por um sistema deve permanecer na aplicação correspondente, mesmo que seja reutilizado em várias telas desse sistema.
+
 - `vendor/` contém as bibliotecas PHP privadas, carregadas somente pelo servidor.
 - `bootstrap/` contém os arquivos estáticos públicos do Bootstrap e Bootstrap Icons.
 - `fullcalendar/` contém os arquivos JavaScript públicos do FullCalendar.
